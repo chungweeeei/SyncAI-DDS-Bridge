@@ -90,4 +90,9 @@ TEST(Config, TheFleetsDomainIsOneInterfaceAndThePeersByAddress)
   // The robot's own domain never leaves loopback.
   EXPECT_NE(localDomainConfig().find("<NetworkInterface name=\"lo\"/>"), std::string::npos);
   EXPECT_EQ(localDomainConfig().find("wl"), std::string::npos);
+  // ...but joins the stack where a Fast DDS stack announces itself.
+  const std::string m20 = localDomainConfig({"10.21.31.120", "bad\"/><x"});
+  EXPECT_NE(m20.find("<NetworkInterface address=\"10.21.31.120\"/>"), std::string::npos);
+  EXPECT_NE(m20.find("<Peer address=\"10.21.31.120\"/>"), std::string::npos);
+  EXPECT_EQ(m20.find("bad"), std::string::npos);
 }

@@ -8,12 +8,17 @@
 # the other robots' addresses, written by hand on the robot. With none the
 # bridge starts, carries nothing and says why.
 #
-# No DDS environment is set here: the node chooses CycloneDDS and writes each
-# domain's configuration itself (src/dds_bridge_node.cpp), so it cannot be
-# started on the stack's own config by mistake.
+# The node writes each domain's CycloneDDS configuration itself
+# (src/dds_bridge_node.cpp), but the RMW must be chosen here: rmw_implementation
+# picks it before main() runs, so on an M20 (RMW_IMPLEMENTATION=rmw_fastrtps_cpp)
+# a setenv in main left the bridge on Fast DDS, both domains on its loopback/LAN
+# whitelist and never on the fleet's interface. The stack's Fast DDS announces
+# only its whitelisted non-loopback addresses, so the bridge's own domain joins
+# those too (SYNCAI_DDS_BRIDGE_STACK_ADDRESSES, read from the stack's profile).
 
 import configparser
 import os
+import xml.etree.ElementTree as ET
 
 import yaml
 
@@ -73,6 +78,24 @@ def robot_params(path: str):
     return path
 
 
+def stack_addresses() -> str:
+    """The non-loopback addresses the stack's Fast DDS profile whitelists, or ''."""
+    if os.environ.get("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp":
+        return ""
+    path = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "")
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError) as e:
+        logger.error(f"Fast DDS profile '{path}' unreadable ({e}); the bridge cannot reach the stack")
+        return ""
+    found = [
+        el.text.strip()
+        for el in root.iter()
+        if el.tag.endswith("address") and el.text and not el.text.strip().startswith("127.")
+    ]
+    return " ".join(found)
+
+
 def launch_setup(context, *args, **kwargs):
     config_path = LaunchConfiguration("system_config").perform(context)
     robot_id = read_robot_id(config_path)
@@ -94,6 +117,10 @@ def launch_setup(context, *args, **kwargs):
             namespace=robot_id,
             output="screen",
             parameters=parameters,
+            additional_env={
+                "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp",
+                "SYNCAI_DDS_BRIDGE_STACK_ADDRESSES": stack_addresses(),
+            },
         )
     ]
 

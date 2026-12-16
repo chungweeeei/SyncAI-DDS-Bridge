@@ -65,7 +65,13 @@ int main(int argc, char ** argv)
   // CycloneDDS's. ROS_LOCALHOST_ONLY would pin the fleet's domain to
   // loopback too.
   setenv("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp", 1);
-  setenv("CYCLONEDDS_URI", syncai_dds_bridge::localDomainConfig().c_str(), 1);
+  const char * stack_addresses = std::getenv("SYNCAI_DDS_BRIDGE_STACK_ADDRESSES");
+  setenv(
+    "CYCLONEDDS_URI",
+    syncai_dds_bridge::localDomainConfig(
+      syncai_dds_bridge::splitList(stack_addresses ? stack_addresses : ""))
+      .c_str(),
+    1);
   unsetenv("ROS_LOCALHOST_ONLY");
 
   rclcpp::init(argc, argv);
