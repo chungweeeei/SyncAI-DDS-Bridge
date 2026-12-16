@@ -67,6 +67,14 @@ TEST(Links, AMalformedEntryIsRefusedWithItsReason)
   EXPECT_NE(refused({kIntent, ""}).find("0 words"), std::string::npos);
 }
 
+TEST(Links, NamesOnDdsAreRosOwn)
+{
+  EXPECT_EQ(ddsTopicName("/robot01/peer/intent"), "rt/robot01/peer/intent");
+  EXPECT_EQ(ddsTopicName("/fleet/peer_intent"), "rt/fleet/peer_intent");
+  EXPECT_EQ(ddsTypeName("std_msgs/msg/String"), "std_msgs::msg::dds_::String_");
+  EXPECT_EQ(ddsTypeName("nav_msgs/msg/Path"), "nav_msgs::msg::dds_::Path_");
+}
+
 TEST(Config, TheFleetsDomainIsOneInterfaceAndThePeersByAddress)
 {
   EXPECT_EQ(

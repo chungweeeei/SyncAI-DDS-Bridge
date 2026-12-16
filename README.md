@@ -12,7 +12,7 @@ Its first use is the planners' intents (`syncai_global_planner`'s README,
 
 **Status: run as three containers on one machine (2026-12-16), not yet on a
 robot or over Wi-Fi.** The whitelist and the DDS configuration are covered by
-`test/test_links.cpp`. "To verify on the robot" below lists what held there
+`test/test_links.cpp`, the opaque type by `test/test_opaque_type.cpp`. "To verify on the robot" below lists what held there
 and what is still assumed.
 
 ## Design
@@ -32,15 +32,27 @@ robot01                       fleet domain                    robot02
 /robot01/peer/heard   ◀────── /fleet/peer_intent ◀────── /robot02/peer/intent
 ```
 
-Messages are copied as serialized bytes (generic publisher / subscription), so
-a new topic is a line in `links`, not code. The type's support library has to
-be installed on the robot.
+The messages are carried on **CycloneDDS's own C API**, not through rclcpp:
+one participant on each domain, readers and writers of an opaque type
+(`opaque_type.hpp`) that is only the serialized bytes, CDR header included —
+built as `rmw_cyclonedds` builds its own. So a new topic is a line in
+`links`, not code, and no type support is loaded. Every topic and type has
+the name ROS gives it on DDS (`rt/robot01/peer/heard`,
+`std_msgs::msg::dds_::String_`, `ddsTopicName()` / `ddsTypeName()`), so what
+the bridge writes is an ordinary ROS topic to `ros2 topic echo` (its
+publisher shows as `_CREATED_BY_BARE_DDS_APP_`). rclcpp remains for the
+parameters, the log and the timers; its node is on the robot's domain only.
+
+One thread carries both ways: a waitset takes the readers of both domains.
+Not a listener — a listener runs on a thread of its reader's domain, and
+CycloneDDS aborts (`thread_state_awake` assertion) on a write from there to
+the other domain's writer.
 
 **A robot's own messages only go out.** Three things keep a message from
 coming back to the robot that sent it, or from going round for ever:
 
-1. The fleet-side subscription ignores this participant's own publications
-   (`ignore_local_publications`), so what the bridge sends to
+1. The fleet-side reader ignores this participant's own writers
+   (`DDS_IGNORELOCAL_PARTICIPANT`), so what the bridge sends to
    `/fleet/peer_intent` it does not read back.
 2. What comes in is published on a *different* local topic from the one that
    goes out, and the whitelist is refused at startup when any entry's
@@ -50,10 +62,12 @@ coming back to the robot that sent it, or from going round for ever:
 
 **CycloneDDS on every robot**, whatever the stack runs on (the M20's is Fast
 DDS): the fleet's domain is then one DDS implementation, and CycloneDDS takes
-one configuration per domain and names an interface by name. The node sets
-`RMW_IMPLEMENTATION` and writes `CYCLONEDDS_URI` itself, once for each domain
-just before its participant is made — no generated file, and it cannot be
-started on the stack's own DDS config by mistake. Both domains are unicast
+one configuration per domain and names an interface by name. The launch sets
+`RMW_IMPLEMENTATION` (rmw picks it before `main()`); the node writes the
+robot's domain's configuration into `CYCLONEDDS_URI` before `rclcpp::init()`,
+whose rmw makes that domain and the bridge's participant joins it, and hands
+the fleet's to `dds_create_domain()` directly — no generated file, and it
+cannot be started on the stack's own DDS config by mistake. Both domains are unicast
 only, multicast off.
 
 **QoS.** On the fleet's domain best effort, depth 10: a lost message is the
@@ -122,17 +136,13 @@ and 6 have not been run at all. In this order:
    `colcon test` passes `test_links`.
 2. **Two domains in one process.** The startup line "fleet domain 42 is up"
    appears; `ros2 topic list` on the robot shows no `/fleet/...` topic and no
-   other robot's, and on the fleet's domain `/fleet/peer_intent` alone (each
-   bridge's fleet node also holds rclcpp's own subscription to
-   `/parameter_events`, on which nothing is sent). `ss -ulpn` cannot show it:
+   other robot's, and on the fleet's domain `/fleet/peer_intent` alone. `ss -ulpn` cannot show it:
    CycloneDDS binds every receive port to `0.0.0.0`, the robot's own stack's
    too, and what keeps a domain on its interface is the addresses it
-   announces and the peers it is told. This rests on rmw_cyclonedds reading
-   `CYCLONEDDS_URI` when each domain's first participant is made.
+   announces and the peers it is told.
 3. **A robot does not hear itself**: with one robot alone,
    `ros2 topic echo /<robot_id>/peer/heard` stays silent while
-   `/<robot_id>/peer/intent` is published (`ignore_local_publications` on a
-   generic subscription).
+   `/<robot_id>/peer/intent` is published (`DDS_IGNORELOCAL_PARTICIPANT`).
 4. **On an M20, the bridge (CycloneDDS) and the stack (Fast DDS) find each
    other on loopback**: the status line counts messages "sent". If it stays
    at 0 with the planner publishing, they do not, and the bridge has to run
@@ -159,4 +169,9 @@ colcon test --packages-select syncai_dds_bridge && colcon test-result --verbose
 ```
 
 `test_links` is ROS-free: the whitelist's parsing, the refusal of a link that
-would send back what it heard, and what reaches each domain's configuration.
+would send back what it heard, the names on DDS, and what reaches each
+domain's configuration. `test_opaque_type` writes and takes bytes on a
+loopback domain of its own; the path from the network (`fromSer()`) is only
+exercised against real ROS endpoints (two containers, `ros2 topic pub` on one
+and `ros2 topic echo` on the other's `peer/heard` and on the fleet's domain,
+2026-12-16 — the native bridge's first run).

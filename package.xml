@@ -10,11 +10,11 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>rclcpp</depend>
+  <depend>cyclonedds</depend>
 
-  <!-- Loaded by name at run time: the DDS the bridge runs on whatever the
-       stack's is, and the type support of the factory link. -->
+  <!-- Loaded by name at run time: rclcpp's middleware, whatever the stack's
+       is. The carried types need no type support: they go as bytes. -->
   <exec_depend>rmw_cyclonedds_cpp</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
   <exec_depend>launch_ros</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>

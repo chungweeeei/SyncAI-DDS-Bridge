@@ -91,6 +91,15 @@ bool parseLinks(
   return true;
 }
 
+std::string ddsTopicName(const std::string & ros_topic) {return "rt" + ros_topic;}
+
+std::string ddsTypeName(const std::string & ros_type)
+{
+  const size_t a = ros_type.find('/'), b = ros_type.rfind('/');
+  return ros_type.substr(0, a) + "::" + ros_type.substr(a + 1, b - a - 1) + "::dds_::" +
+         ros_type.substr(b + 1) + "_";
+}
+
 std::vector<std::string> splitList(const std::string & text)
 {
   std::string spaced = text;
