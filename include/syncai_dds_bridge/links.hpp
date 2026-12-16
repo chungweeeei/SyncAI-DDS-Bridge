@@ -36,11 +36,13 @@ bool parseLinks(
 // "a b,c" -> {a, b, c}: the peers parameter, addresses split on spaces and commas.
 std::vector<std::string> splitList(const std::string & text);
 
-// The CycloneDDS configuration of the robot's own domain: loopback only, no
-// multicast, as the stack's own config/cyclonedds.xml -- but for whichever
-// domain is made next, since it is handed over in CYCLONEDDS_URI just before
-// the participant is created (rmw_cyclonedds reads the variable per domain).
-std::string localDomainConfig();
+// The CycloneDDS configuration of the robot's own domain: loopback, plus the
+// stack's own non-loopback DDS addresses (the M20's Fast DDS whitelist; none on
+// a CycloneDDS robot), no multicast -- for whichever domain is made next, since
+// it is handed over in CYCLONEDDS_URI just before the participant is created
+// (rmw_cyclonedds reads the variable per domain). An entry that is not a
+// dotted address is dropped.
+std::string localDomainConfig(const std::vector<std::string> & stack_addresses = {});
 
 // The same for the fleet's domain: one interface, the other robots by
 // address, no multicast. False with `error` for an interface or a peer that

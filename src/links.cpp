@@ -98,17 +98,28 @@ std::vector<std::string> splitList(const std::string & text)
   return words(spaced);
 }
 
-std::string localDomainConfig()
+std::string localDomainConfig(const std::vector<std::string> & stack_addresses)
 {
   // MaxAutoParticipantIndex: this participant pings that many others on
   // loopback. Above the stack's own 25, because on a Fast DDS robot (the
   // M20) the planner's participant may sit past it and nothing else would
   // make the two find each other without multicast.
+  // stack_addresses: Fast DDS announces only its non-loopback whitelisted
+  // addresses, so an lo-only participant never matches the M20's stack.
+  std::string interfaces = "<NetworkInterface name=\"lo\"/>";
+  std::string peers = "<Peer address=\"127.0.0.1\"/>";
+  for (const std::string & a : stack_addresses) {
+    if (!plain(a, ".")) {
+      continue;
+    }
+    interfaces += "<NetworkInterface address=\"" + a + "\"/>";
+    peers += "<Peer address=\"" + a + "\"/>";
+  }
   return "<CycloneDDS><Domain Id=\"any\"><General><AllowMulticast>false</AllowMulticast>"
-         "<Interfaces><NetworkInterface name=\"lo\"/></Interfaces></General>"
+         "<Interfaces>" + interfaces + "</Interfaces></General>"
          "<Discovery><ParticipantIndex>auto</ParticipantIndex>"
          "<MaxAutoParticipantIndex>100</MaxAutoParticipantIndex>"
-         "<Peers><Peer address=\"127.0.0.1\"/></Peers></Discovery></Domain></CycloneDDS>";
+         "<Peers>" + peers + "</Peers></Discovery></Domain></CycloneDDS>";
 }
 
 bool fleetDomainConfig(
