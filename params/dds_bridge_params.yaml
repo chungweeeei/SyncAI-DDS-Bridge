@@ -1,0 +1,30 @@
+# Factory params of syncai_dds_bridge. A robot's own values (its interface,
+# the other robots' addresses) go in config/params/<robot_id>/dds_bridge.yaml
+# of the workspace, which the launch loads after this file. All are read at
+# startup; README.md has the design.
+/**/dds_bridge:
+  ros__parameters:
+    # The DDS domain the robots share. Not a robot's own (ROS_DOMAIN_ID: 1 on
+    # a G23, 0 on an M20; the Jetson host's shell is 69), and the same on
+    # every robot. Refused when it equals the robot's own.
+    fleet_domain_id: 42
+    # The one network interface the fleet's domain uses (`ip -br addr`; the
+    # M20's Wi-Fi is wlP1p1s0). Empty = the bridge carries nothing and says
+    # so once a minute. An interface that is not up yet is retried every 10 s.
+    interface: ""
+    # The other robots' addresses on that interface, separated by spaces or
+    # commas. Multicast is off, so a robot nobody lists is never found: list
+    # every other robot on every robot. Addresses rather than names: a name
+    # that does not resolve (that robot is off) keeps the fleet's domain from
+    # opening at all.
+    peers: ""
+    # The whitelist, one entry a line:
+    #   "<local out topic> <fleet topic> <local in topic> <type>"
+    # The robot's own <local out> is sent to the fleet as <fleet topic>, and
+    # what the other robots sent there is published here as <local in>.
+    # Local names are relative to the robot's namespace; the fleet topic is
+    # absolute, the same on every robot. A <local in> that is any entry's
+    # <local out> is refused: it would send back what was heard.
+    links:
+      # Where each robot is going (syncai_global_planner, Octo3D.peer.*).
+      - "peer/intent /fleet/peer_intent peer/heard std_msgs/msg/String"
