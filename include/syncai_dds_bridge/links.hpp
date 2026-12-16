@@ -33,6 +33,14 @@ bool parseLinks(
   const std::vector<std::string> & lines, const std::string & ns, std::vector<Link> & out,
   std::string & error);
 
+// The names ROS gives a topic and a type on DDS, which the bridge's own
+// readers and writers must use to match ROS endpoints:
+//   /robot01/peer/intent -> rt/robot01/peer/intent
+//   std_msgs/msg/String  -> std_msgs::msg::dds_::String_
+// Both take what parseLinks() accepted.
+std::string ddsTopicName(const std::string & ros_topic);
+std::string ddsTypeName(const std::string & ros_type);
+
 // "a b,c" -> {a, b, c}: the peers parameter, addresses split on spaces and commas.
 std::vector<std::string> splitList(const std::string & text);
 

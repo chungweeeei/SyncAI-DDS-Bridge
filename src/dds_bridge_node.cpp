@@ -1,14 +1,18 @@
 // The whitelist bridge between a robot's own DDS domain, which never leaves
 // loopback, and the fleet's, which the robots share over one network
-// interface. One process, one participant in each domain. README.md has the
+// interface. One process; the messages are carried by CycloneDDS's own API,
+// one participant in each domain, as bytes (opaque_type.hpp) under the names
+// ROS gives them on DDS, so `ros2 topic echo` reads what the bridge writes.
+// rclcpp is here for the parameters, the log and the timers. README.md has the
 // design; links.hpp the whitelist and the two domains' configuration.
 //
 // A robot's own messages only go out, and what comes in is never sent back:
-//   1. the fleet-side subscription ignores this participant's publications;
+//   1. the fleet-side reader ignores this participant's writers;
 //   2. what comes in is published on a local topic no link reads
 //      (parseLinks() refuses a whitelist where one would);
 //   3. the reader of a carried topic drops what carries its own robot_id.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -18,29 +22,79 @@
 #include <thread>
 #include <vector>
 
+#include "dds/dds.h"
+#include "dds/ddsi/ddsi_serdata.h"
 #include "rclcpp/rclcpp.hpp"
 #include "syncai_dds_bridge/links.hpp"
+#include "syncai_dds_bridge/opaque_type.hpp"
 
 namespace
 {
 
 using syncai_dds_bridge::Link;
-using Bytes = std::shared_ptr<rclcpp::SerializedMessage>;
 
-// Messages carried over one link since the last status line.
-struct Carried
+// One direction of one link: what `from` takes is written to `to`.
+struct Forward
 {
-  std::atomic<uint64_t> out{0}, in{0};
+  dds_entity_t from = 0, to = 0;
+  std::atomic<uint64_t> count{0};  // since the last status line
 };
 
-// Everything on the fleet's domain.
-struct FleetSide
+// On the bridge's own thread, never in a listener: a listener runs on a
+// thread of the reader's domain, and CycloneDDS aborts on a write from there
+// to another domain's writer.
+void forward(Forward & f)
 {
-  rclcpp::Context::SharedPtr context;
-  rclcpp::Node::SharedPtr node;
-  std::vector<rclcpp::GenericPublisher::SharedPtr> publishers;
-  std::vector<rclcpp::GenericSubscription::SharedPtr> subscriptions;
-  std::thread spinner;
+  ddsi_serdata * samples[16];
+  dds_sample_info_t info[16];
+  int n;
+  while ((n = dds_takecdr(f.from, samples, 16, info, DDS_ANY_STATE)) > 0) {
+    for (int i = 0; i < n; ++i) {
+      if (info[i].valid_data) {
+        const syncai_dds_bridge::Bytes bytes = syncai_dds_bridge::bytesOf(samples[i]);
+        if (dds_write(f.to, &bytes) >= 0) {
+          ++f.count;
+        }
+      }
+      ddsi_serdata_unref(samples[i]);
+    }
+  }
+}
+
+// A reader whose samples `waitset` hands to `f`, or a writer (`f` null), on a
+// topic of `link`'s type. Negative on failure.
+dds_entity_t endpoint(
+  dds_entity_t participant, const std::string & ros_topic, const Link & link,
+  const dds_qos_t * qos, dds_entity_t waitset = 0, Forward * f = nullptr)
+{
+  const dds_entity_t topic = syncai_dds_bridge::createOpaqueTopic(
+    participant, syncai_dds_bridge::ddsTopicName(ros_topic),
+    syncai_dds_bridge::ddsTypeName(link.type));
+  if (topic < 0 || !f) {
+    return topic < 0 ? topic : dds_create_writer(participant, topic, qos, nullptr);
+  }
+  f->from = dds_create_reader(participant, topic, qos, nullptr);
+  if (f->from < 0) {
+    return f->from;
+  }
+  // Deleting the reader deletes the condition and detaches it.
+  const dds_entity_t data = dds_create_readcondition(f->from, DDS_ANY_STATE);
+  const dds_return_t rc = data < 0 ? data :
+    dds_waitset_attach(waitset, data, reinterpret_cast<dds_attach_t>(f));
+  return rc < 0 ? rc : f->from;
+}
+
+// Keep-last 10, best effort or reliable.
+struct Qos
+{
+  explicit Qos(bool reliable)
+  {
+    dds_qset_history(q, DDS_HISTORY_KEEP_LAST, 10);
+    dds_qset_reliability(
+      q, reliable ? DDS_RELIABILITY_RELIABLE : DDS_RELIABILITY_BEST_EFFORT, DDS_MSECS(100));
+  }
+  ~Qos() {dds_delete_qos(q);}
+  dds_qos_t * q = dds_create_qos();
 };
 
 std::string joined(const std::vector<std::string> & list)
@@ -56,14 +110,12 @@ std::string joined(const std::vector<std::string> & list)
 
 int main(int argc, char ** argv)
 {
-  // Before the middleware is loaded. CycloneDDS on every robot, whatever the
-  // stack runs on, so the fleet's domain is one DDS and each domain here
-  // gets its own interface: rmw_cyclonedds reads CYCLONEDDS_URI when a
-  // domain's first participant is made, so the variable is set once for the
-  // robot's own domain now and once for the fleet's below. The container's
-  // own value is the stack's file, which on a Fast DDS robot is not even
-  // CycloneDDS's. ROS_LOCALHOST_ONLY would pin the fleet's domain to
-  // loopback too.
+  // Before the middleware is loaded. The robot's domain is made by
+  // rmw_cyclonedds (the launch picks it) from CYCLONEDDS_URI, and the bridge's
+  // own participant joins it; the container's value is the stack's file, on a
+  // Fast DDS robot not even CycloneDDS's. ROS_LOCALHOST_ONLY would drop the
+  // stack's non-loopback addresses. The fleet's domain is made below with
+  // its configuration handed over directly.
   setenv("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp", 1);
   const char * stack_addresses = std::getenv("SYNCAI_DDS_BRIDGE_STACK_ADDRESSES");
   setenv(
@@ -130,101 +182,123 @@ int main(int argc, char ** argv)
       "itself, and is heard only by those that list this robot's address");
   }
 
-  // The robot's side of what comes in: reliable, so a reader of either kind
-  // matches it.
-  std::deque<Carried> carried(links.size());
-  std::vector<rclcpp::GenericPublisher::SharedPtr> local_publishers;
-  for (const Link & link : links) {
-    local_publishers.push_back(
-      node->create_generic_publisher(link.local_in, link.type, rclcpp::QoS(10)));
-    RCLCPP_INFO(
-      logger, "[dds_bridge] link: %s -> fleet %s -> %s on the other robots (%s)",
-      link.local_out.c_str(), link.fleet.c_str(), link.local_in.c_str(), link.type.c_str());
+  // The bridge's own participant on the robot's domain, which rclcpp has
+  // already made: it joins it, with its configuration.
+  const dds_entity_t local = dds_create_participant(
+    static_cast<dds_domainid_t>(local_domain), nullptr, nullptr);
+  if (local < 0) {
+    RCLCPP_FATAL(
+      logger, "[dds_bridge] cannot join this robot's domain %zu: %s", local_domain,
+      dds_strretcode(local));
+    rclcpp::shutdown();
+    return 1;
   }
+  // Per link, out (robot -> fleet) and in (fleet -> robot).
+  std::deque<Forward> out(links.size()), in(links.size());
+  // One thread carries both ways; a waitset of the library's own takes the
+  // readers of both domains.
+  const dds_entity_t waitset = dds_create_waitset(DDS_CYCLONEDDS_HANDLE);
+  // Always attached: an empty waitset (no fleet yet) returns at once and the
+  // thread would spin. Triggered to stop it.
+  const dds_entity_t wake = dds_create_guardcondition(DDS_CYCLONEDDS_HANDLE);
+  dds_waitset_attach(waitset, wake, 0);
+  // What comes in is written reliable, so a reader of either kind matches it.
+  {
+    const Qos reliable(true);
+    for (size_t i = 0; i < links.size(); ++i) {
+      const Link & link = links[i];
+      in[i].to = endpoint(local, link.local_in, link, reliable.q);
+      if (in[i].to < 0) {
+        RCLCPP_FATAL(
+          logger, "[dds_bridge] cannot write %s (%s): %s", link.local_in.c_str(),
+          link.type.c_str(), dds_strretcode(in[i].to));
+        dds_delete(local);
+        rclcpp::shutdown();
+        return 1;
+      }
+      RCLCPP_INFO(
+        logger, "[dds_bridge] link: %s -> fleet %s -> %s on the other robots (%s)",
+        link.local_out.c_str(), link.fleet.c_str(), link.local_in.c_str(), link.type.c_str());
+    }
+  }
+
+  std::atomic<bool> stopping{false};
+  std::thread carrier([&]() {
+    dds_attach_t ready[64];
+    while (!stopping) {
+      const dds_return_t n = dds_waitset_wait(waitset, ready, 64, DDS_SECS(1));
+      for (dds_return_t i = 0; i < std::min<dds_return_t>(n, 64); ++i) {
+        if (ready[i]) {
+          forward(*reinterpret_cast<Forward *>(ready[i]));
+        }
+      }
+    }
+  });
 
   // The fleet's side, made when its interface is there: with none (Wi-Fi not
   // up yet, a robot on the bench) the domain cannot be created, and the
   // bridge keeps trying rather than leave a robot that joins the network
-  // later deaf for good.
-  FleetSide fleet;
-  std::vector<rclcpp::GenericSubscription::SharedPtr> local_subscriptions;
+  // later deaf for good. The robot's readers come with it, so nothing is
+  // taken that has nowhere to go.
+  dds_entity_t fleet = 0;  // the fleet's domain; deleting it deletes all in it
+  std::vector<dds_entity_t> from_robot;
   const auto open_fleet = [&]() {
-    setenv("CYCLONEDDS_URI", fleet_config.c_str(), 1);
-    const auto context = std::make_shared<rclcpp::Context>();
-    try {
-      rclcpp::InitOptions init;
-      init.auto_initialize_logging(false);
-      init.set_domain_id(static_cast<size_t>(fleet_domain));
-      context->init(0, nullptr, init);
-      // Nothing of ROS's own on the fleet's domain: no parameter services,
-      // no rosout, only the links.
-      rclcpp::NodeOptions options;
-      options.context(context)
-        .use_global_arguments(false)
-        .enable_rosout(false)
-        .start_parameter_services(false)
-        .start_parameter_event_publisher(false);
-      const auto fleet_node = std::make_shared<rclcpp::Node>("dds_bridge_fleet", ns, options);
-
-      // Over the air the newest message is the one that matters: best
-      // effort, and a lost one is the next one's to replace.
-      const rclcpp::QoS wire = rclcpp::QoS(10).best_effort();
-      rclcpp::SubscriptionOptions not_own;
-      not_own.ignore_local_publications = true;
-      std::vector<rclcpp::GenericPublisher::SharedPtr> publishers;
-      std::vector<rclcpp::GenericSubscription::SharedPtr> subscriptions, from_robot;
-      for (size_t i = 0; i < links.size(); ++i) {
-        const Link & link = links[i];
-        Carried & count = carried[i];
-        const auto to_fleet = fleet_node->create_generic_publisher(link.fleet, link.type, wire);
-        publishers.push_back(to_fleet);
-        subscriptions.push_back(fleet_node->create_generic_subscription(
-          link.fleet, link.type, wire,
-          [to_robot = local_publishers[i], &count](Bytes message) {
-            to_robot->publish(*message);
-            ++count.in;
-          },
-          not_own));
-        // Best effort matches a reliable writer as well.
-        from_robot.push_back(node->create_generic_subscription(
-          link.local_out, link.type, rclcpp::QoS(10).best_effort(),
-          [to_fleet, &count](Bytes message) {
-            to_fleet->publish(*message);
-            ++count.out;
-          }));
+    const auto fail = [&](const std::string & what, dds_return_t rc) {
+      for (const dds_entity_t r : from_robot) {
+        dds_delete(r);
       }
-      fleet.context = context;
-      fleet.node = fleet_node;
-      fleet.publishers = std::move(publishers);
-      fleet.subscriptions = std::move(subscriptions);
-      local_subscriptions = std::move(from_robot);
-      fleet.spinner = std::thread([context, fleet_node]() {
-        rclcpp::ExecutorOptions executor_options;
-        executor_options.context = context;
-        rclcpp::executors::SingleThreadedExecutor executor(executor_options);
-        executor.add_node(fleet_node);
-        executor.spin();
-      });
-      down.clear();
-      RCLCPP_INFO(
-        logger, "[dds_bridge] fleet domain %d is up on interface '%s': carrying %zu links",
-        fleet_domain, interface.c_str(), links.size());
-    } catch (const std::exception & e) {
-      context->shutdown("the fleet's domain could not be opened");
-      down = std::string("the fleet's domain could not be opened: ") + e.what();
+      from_robot.clear();
+      if (fleet > 0) {
+        dds_delete(fleet);
+      }
+      fleet = 0;
+      down = "the fleet's domain could not be opened: " + what + ": " + dds_strretcode(rc);
       RCLCPP_ERROR(
         logger,
         "[dds_bridge] cannot open fleet domain %d on interface '%s' (peers: %s): %s. Nothing is "
         "carried; trying again in 10 s. Is the interface up with an address (`ip -br addr show "
         "%s`), and does every peer's name resolve? CycloneDDS's own line above has the cause",
-        fleet_domain, interface.c_str(), joined(peers).c_str(), e.what(), interface.c_str());
+        fleet_domain, interface.c_str(), joined(peers).c_str(), down.c_str(), interface.c_str());
+    };
+    const dds_domainid_t id = static_cast<dds_domainid_t>(fleet_domain);
+    fleet = dds_create_domain(id, fleet_config.c_str());
+    if (fleet < 0) {
+      return fail("domain", fleet);
     }
+    const dds_entity_t participant = dds_create_participant(id, nullptr, nullptr);
+    if (participant < 0) {
+      return fail("participant", participant);
+    }
+    // Over the air the newest message is the one that matters: best effort,
+    // and a lost one is the next one's to replace.
+    const Qos wire(false), not_own(false), from_stack(false);  // best effort matches either kind
+    dds_qset_ignorelocal(not_own.q, DDS_IGNORELOCAL_PARTICIPANT);
+    for (size_t i = 0; i < links.size(); ++i) {
+      const Link & link = links[i];
+      out[i].to = endpoint(participant, link.fleet, link, wire.q);
+      if (out[i].to < 0) {
+        return fail("writer " + link.fleet, out[i].to);
+      }
+      const dds_entity_t r = endpoint(participant, link.fleet, link, not_own.q, waitset, &in[i]);
+      if (r < 0) {
+        return fail("reader " + link.fleet, r);
+      }
+      const dds_entity_t l = endpoint(local, link.local_out, link, from_stack.q, waitset, &out[i]);
+      if (l < 0) {
+        return fail("reader " + link.local_out, l);
+      }
+      from_robot.push_back(l);
+    }
+    down.clear();
+    RCLCPP_INFO(
+      logger, "[dds_bridge] fleet domain %d is up on interface '%s': carrying %zu links",
+      fleet_domain, interface.c_str(), links.size());
   };
   rclcpp::TimerBase::SharedPtr retry;
   if (configured) {
     open_fleet();
     retry = node->create_wall_timer(std::chrono::seconds(10), [&]() {
-      if (fleet.node) {
+      if (fleet > 0) {
         retry->cancel();
       } else {
         open_fleet();
@@ -235,18 +309,18 @@ int main(int argc, char ** argv)
   // Once a minute, what was carried: a link with nothing going out or
   // nothing coming in is how a misconfigured fleet looks from one robot.
   const auto status = node->create_wall_timer(std::chrono::seconds(60), [&]() {
-    if (!fleet.node) {
+    if (fleet <= 0) {
       RCLCPP_WARN(logger, "[dds_bridge] nothing is carried: %s", down.c_str());
       return;
     }
     for (size_t i = 0; i < links.size(); ++i) {
-      const unsigned long long out = carried[i].out.exchange(0), in = carried[i].in.exchange(0);
+      const unsigned long long sent = out[i].count.exchange(0), heard = in[i].count.exchange(0);
       RCLCPP_INFO(
         logger, "[dds_bridge] last 60 s: %s -> %s: %llu sent; %s -> %s: %llu heard%s%s",
-        links[i].local_out.c_str(), links[i].fleet.c_str(), out, links[i].fleet.c_str(),
-        links[i].local_in.c_str(), in,
-        out == 0 ? " -- nothing published on the robot's topic: is its sender running?" : "",
-        in == 0
+        links[i].local_out.c_str(), links[i].fleet.c_str(), sent, links[i].fleet.c_str(),
+        links[i].local_in.c_str(), heard,
+        sent == 0 ? " -- nothing published on the robot's topic: is its sender running?" : "",
+        heard == 0
           ? " -- no other robot heard: does each bridge list the other's address in `peers`, with "
             "the same fleet_domain_id, on a network that lets its clients talk to each other?"
           : "");
@@ -255,13 +329,16 @@ int main(int argc, char ** argv)
 
   rclcpp::spin(node);
 
-  // The signal shuts both contexts down; this is for any other way out.
-  if (fleet.context) {
-    fleet.context->shutdown("the bridge is stopping");
+  // Before `out` / `in`, which the carrier writes through.
+  stopping = true;
+  dds_set_guardcondition(wake, true);
+  carrier.join();
+  dds_delete(waitset);
+  dds_delete(wake);
+  if (fleet > 0) {
+    dds_delete(fleet);
   }
-  if (fleet.spinner.joinable()) {
-    fleet.spinner.join();
-  }
+  dds_delete(local);
   rclcpp::shutdown();
   return 0;
 }

@@ -9,10 +9,9 @@
 # bridge starts, carries nothing and says why.
 #
 # The node writes each domain's CycloneDDS configuration itself
-# (src/dds_bridge_node.cpp), but the RMW must be chosen here: rmw_implementation
-# picks it before main() runs, so on an M20 (RMW_IMPLEMENTATION=rmw_fastrtps_cpp)
-# a setenv in main left the bridge on Fast DDS, both domains on its loopback/LAN
-# whitelist and never on the fleet's interface. The stack's Fast DDS announces
+# (src/dds_bridge_node.cpp), but the RMW must be chosen here, as rmw picks it
+# before main() runs: rmw_cyclonedds makes the robot's domain, which the
+# bridge's own CycloneDDS participant joins (an M20's container says Fast DDS). The stack's Fast DDS announces
 # only its whitelisted non-loopback addresses, so the bridge's own domain joins
 # those too (SYNCAI_DDS_BRIDGE_STACK_ADDRESSES, read from the stack's profile).
 
