@@ -26,5 +26,10 @@
     # absolute, the same on every robot. A <local in> that is any entry's
     # <local out> is refused: it would send back what was heard.
     links:
-      # Where each robot is going (syncai_global_planner, Octo3D.peer.*).
-      - "peer/intent /fleet/peer_intent peer/heard std_msgs/msg/String"
+      # Each robot's state for the others (syncai_robot_state). Comes in on
+      # the absolute /robot_state, the other robots' only: this robot's own
+      # is <robot_id>/robot_state.
+      - "fleet/robot_state /robot_state /robot_state syncai_common/msg/FleetRobotState"
+      # Where each robot with a route is going (syncai_global_planner,
+      # Octo3D.peer.*).
+      - "peer/intent /fleet/peer_intent peer/heard syncai_common/msg/PeerIntent"
