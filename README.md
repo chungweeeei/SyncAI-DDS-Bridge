@@ -7,8 +7,11 @@ the one way out: it carries the topics its whitelist names to a second DDS
 domain the robots share over one network interface, and the other robots'
 copies of those topics back in.
 
-Its first use is the planners' intents (`syncai_global_planner`'s README,
-"Peers"): each robot says where it is going, and the others plan beside it.
+It carries two things (`syncai_global_planner`'s README, "Peers"): each
+robot's state (`syncai_common/FleetRobotState`, from `syncai_robot_state`),
+so the others know where it is and how it is, and while it has a route where
+it is going (`syncai_common/PeerIntent`, from the planner), so the others
+plan beside it.
 
 **Status: run as three containers on one machine (2026-12-16), not yet on a
 robot or over Wi-Fi.** The whitelist and the DDS configuration are covered by
@@ -27,10 +30,17 @@ One process, two DDS participants:
 A link `"<local out> <fleet topic> <local in> <type>"` is carried both ways:
 
 ```
-robot01                       fleet domain                    robot02
-/robot01/peer/intent  ──────▶ /fleet/peer_intent ──────▶ /robot02/peer/heard
-/robot01/peer/heard   ◀────── /fleet/peer_intent ◀────── /robot02/peer/intent
+robot01                            fleet domain                    robot02
+/robot01/fleet/robot_state ──────▶ /robot_state       ──────▶ /robot_state
+/robot_state               ◀────── /robot_state       ◀────── /robot02/fleet/robot_state
+/robot01/peer/intent       ──────▶ /fleet/peer_intent ──────▶ /robot02/peer/heard
+/robot01/peer/heard        ◀────── /fleet/peer_intent ◀────── /robot02/peer/intent
 ```
+
+On a robot `/robot_state` is the **other** robots' states only — an absolute
+name, the one exception to the stack's relative topics; its own is
+`/<robot_id>/robot_state` (the backend's `RobotState`) and
+`/<robot_id>/fleet/robot_state` (what is sent).
 
 The messages are carried on **CycloneDDS's own C API**, not through rclcpp:
 one participant on each domain, readers and writers of an opaque type
@@ -38,7 +48,7 @@ one participant on each domain, readers and writers of an opaque type
 built as `rmw_cyclonedds` builds its own. So a new topic is a line in
 `links`, not code, and no type support is loaded. Every topic and type has
 the name ROS gives it on DDS (`rt/robot01/peer/heard`,
-`std_msgs::msg::dds_::String_`, `ddsTopicName()` / `ddsTypeName()`), so what
+`syncai_common::msg::dds_::PeerIntent_`, `ddsTopicName()` / `ddsTypeName()`), so what
 the bridge writes is an ordinary ROS topic to `ros2 topic echo` (its
 publisher shows as `_CREATED_BY_BARE_DDS_APP_`). rclcpp remains for the
 parameters, the log and the timers; its node is on the robot's domain only.
@@ -121,7 +131,7 @@ To look at the fleet's domain from a shell on a robot:
 ```bash
 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=42 \
 CYCLONEDDS_URI='<CycloneDDS><Domain Id="any"><General><AllowMulticast>false</AllowMulticast><Interfaces><NetworkInterface name="wlP1p1s0"/></Interfaces></General><Discovery><ParticipantIndex>auto</ParticipantIndex><Peers><Peer address="192.168.1.12"/><Peer address="127.0.0.1"/></Peers></Discovery></Domain></CycloneDDS>' \
-ros2 topic echo --no-daemon /fleet/peer_intent std_msgs/msg/String
+ros2 topic echo --no-daemon /fleet/peer_intent syncai_common/msg/PeerIntent
 ```
 
 ## To verify on the robot
@@ -136,7 +146,8 @@ and 6 have not been run at all. In this order:
    `colcon test` passes `test_links`.
 2. **Two domains in one process.** The startup line "fleet domain 42 is up"
    appears; `ros2 topic list` on the robot shows no `/fleet/...` topic and no
-   other robot's, and on the fleet's domain `/fleet/peer_intent` alone. `ss -ulpn` cannot show it:
+   other robot's, and on the fleet's domain `/robot_state` and
+   `/fleet/peer_intent` alone. `ss -ulpn` cannot show it:
    CycloneDDS binds every receive port to `0.0.0.0`, the robot's own stack's
    too, and what keeps a domain on its interface is the addresses it
    announces and the peers it is told.
