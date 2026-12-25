@@ -161,8 +161,9 @@ bool DdsBridge::joinRobotDomain()
       return false;
     }
     RCLCPP_INFO(
-      get_logger(), "[dds_bridge] link: %s -> fleet %s -> %s on the other robots (%s)",
-      link.local_out.c_str(), link.fleet.c_str(), link.local_in.c_str(), link.type.c_str());
+      get_logger(), "[dds_bridge] link: %s -> fleet %s -> %s on the other robots (%s, %s)",
+      link.local_out.c_str(), link.fleet.c_str(), link.local_in.c_str(), link.type.c_str(),
+      link.reliable ? "reliable" : "best_effort");
   }
   return true;
 }
@@ -184,14 +185,16 @@ void DdsBridge::openFleet()
     return closeFleet("participant", participant);
   }
 
-  // Over the air the newest message is the one that matters: best effort,
-  // and a lost one is the next one's to replace. Best effort readers match
-  // writers of either kind.
-  const Qos wire(Delivery::BestEffort), not_own(Delivery::BestEffort),
-    from_stack(Delivery::BestEffort);
-  dds_qset_ignorelocal(not_own.q, DDS_IGNORELOCAL_PARTICIPANT);
+  // The robot's side is read best effort, which matches a publisher of either
+  // kind. Over the air best effort too, a lost message being the next one's
+  // to replace, unless the link says `reliable` -- on every robot, as a
+  // reliable reader matches no best effort writer.
+  const Qos from_stack(Delivery::BestEffort);
   for (size_t i = 0; i < links_.size(); ++i) {
     const Link & link = links_[i];
+    const Delivery air = link.reliable ? Delivery::Reliable : Delivery::BestEffort;
+    const Qos wire(air), not_own(air);
+    dds_qset_ignorelocal(not_own.q, DDS_IGNORELOCAL_PARTICIPANT);
     out_[i].to = createWriter(participant, link.fleet, link, wire);
     if (out_[i].to < 0) {
       return closeFleet("writer " + link.fleet, out_[i].to);
@@ -331,7 +334,8 @@ void DdsBridge::logStatus()
       sent == 0 ? " -- nothing published on the robot's topic: is its sender running?" : "",
       heard == 0
         ? " -- no other robot heard: does each bridge list the other's address in `peers`, with "
-          "the same fleet_domain_id, on a network that lets its clients talk to each other?"
+          "the same fleet_domain_id and the same `reliable` on this link, on a network that lets "
+          "its clients talk to each other?"
         : "");
   }
 }

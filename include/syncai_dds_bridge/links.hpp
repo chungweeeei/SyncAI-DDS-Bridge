@@ -19,11 +19,14 @@ struct Link
   std::string fleet;      // the topic every robot's bridge shares; absolute
   std::string local_in;   // published on the robot's own domain; absolute once parsed
   std::string type;       // e.g. std_msgs/msg/String
+  bool reliable = false;  // between the robots; must be the same on every robot
 };
 
 // Reads the whitelist, one entry a line:
-//   "<local out topic> <fleet topic> <local in topic> <type>"
-// Local names are resolved in `ns`, the node's namespace ("/" or "/robot01").
+//   "<local out topic> <fleet topic> <local in topic> <type> [best_effort|reliable]"
+// The last word is the link's delivery between the robots, best_effort when
+// left out. Local names are resolved in `ns`, the node's namespace ("/" or
+// "/robot01").
 // False with `error` naming the line and what is wrong with it.
 //
 // Refused besides a malformed line: a local in-topic that is some entry's

@@ -52,9 +52,14 @@ bool parseLinks(
   for (const std::string & line : lines) {
     const std::string where = "link \"" + line + "\": ";
     const std::vector<std::string> w = words(line);
-    if (w.size() != 4) {
+    if (w.size() != 4 && w.size() != 5) {
       error = where + "has " + std::to_string(w.size()) +
-              " words, wants 4: <local out topic> <fleet topic> <local in topic> <type>";
+              " words, wants 4 or 5: <local out topic> <fleet topic> <local in topic> <type> "
+              "[best_effort|reliable]";
+      return false;
+    }
+    if (w.size() == 5 && w[4] != "best_effort" && w[4] != "reliable") {
+      error = where + "'" + w[4] + "' is neither best_effort nor reliable";
       return false;
     }
     for (size_t i = 0; i < 3; ++i) {
@@ -75,7 +80,7 @@ bool parseLinks(
       error = where + "'" + w[3] + "' is not a message type (as std_msgs/msg/String)";
       return false;
     }
-    out.push_back({resolve(w[0], ns), w[1], resolve(w[2], ns), w[3]});
+    out.push_back({resolve(w[0], ns), w[1], resolve(w[2], ns), w[3], w.back() == "reliable"});
   }
   for (const Link & in : out) {
     for (const Link & other : out) {

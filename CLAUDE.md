@@ -39,8 +39,8 @@ C++ formatting is `.clang-format` (ROS 2 style, 100 columns); the workspace's
 Three units, split so the tests need no ROS:
 
 - `links.{hpp,cpp}` (`_links` static lib, ROS-free): parses the `links`
-  whitelist (`"<local out> <fleet topic> <local in> <type>"`), maps ROS names
-  to DDS names (`ddsTopicName()` → `rt/...`, `ddsTypeName()` →
+  whitelist (`"<local out> <fleet topic> <local in> <type> [best_effort|reliable]"`),
+  maps ROS names to DDS names (`ddsTopicName()` → `rt/...`, `ddsTypeName()` →
   `pkg::msg::dds_::Type_`), and generates both domains' CycloneDDS XML
   (`localDomainConfig()`, `fleetDomainConfig()`). `test_links`.
 - `opaque_type.{hpp,cpp}` (`_opaque` static lib, CycloneDDS only): a sertype
@@ -70,8 +70,10 @@ Constraints an edit can break:
   reader has `DDS_IGNORELOCAL_PARTICIPANT`; `parseLinks()` refuses a
   `<local in>` that is any entry's `<local out>`; consumers drop their own
   `robot_id`.
-- QoS: fleet side best effort depth 10; robot side best-effort subscription,
-  reliable publisher (matches either kind).
+- QoS: fleet side depth 10, each link's own delivery from its optional fifth
+  word, `best_effort` (the default) or `reliable` (every robot's bridge must
+  agree: a reliable reader matches no best-effort writer); robot side
+  best-effort subscription, reliable publisher (matches either kind).
 - Empty `interface` = carries nothing (logged once a minute); an interface not
   up yet is retried every 10 s. Multicast is off on both domains, so `peers`
   must list every other robot by address.

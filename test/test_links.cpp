@@ -67,6 +67,24 @@ TEST(Links, AMalformedEntryIsRefusedWithItsReason)
   EXPECT_NE(refused({kIntent, ""}).find("0 words"), std::string::npos);
 }
 
+TEST(Links, AFifthWordIsTheLinksDelivery)
+{
+  std::vector<Link> links;
+  std::string error;
+  ASSERT_TRUE(
+    parseLinks(
+      {kIntent, "cmd/out /fleet/cmd cmd/heard std_msgs/msg/String reliable",
+        "s/out /fleet/s s/heard std_msgs/msg/String best_effort"},
+      "/robot01", links, error))
+    << error;
+  EXPECT_FALSE(links[0].reliable);  // left out
+  EXPECT_TRUE(links[1].reliable);
+  EXPECT_FALSE(links[2].reliable);
+  EXPECT_NE(refused({std::string(kIntent) + " latched"}).find("'latched'"), std::string::npos);
+  EXPECT_NE(
+    refused({std::string(kIntent) + " reliable reliable"}).find("6 words"), std::string::npos);
+}
+
 TEST(Links, NamesOnDdsAreRosOwn)
 {
   EXPECT_EQ(ddsTopicName("/robot01/peer/intent"), "rt/robot01/peer/intent");
