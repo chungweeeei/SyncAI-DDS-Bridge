@@ -25,7 +25,7 @@ target_include_directories(${PROJECT_NAME}_opaque PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(${PROJECT_NAME}_opaque CycloneDDS::ddsc)
 
-add_executable(dds_bridge_node src/dds_bridge_node.cpp)
+add_executable(dds_bridge_node src/dds_bridge_node.cpp src/dds_bridge.cpp)
 target_link_libraries(dds_bridge_node ${PROJECT_NAME}_links ${PROJECT_NAME}_opaque)
 ament_target_dependencies(dds_bridge_node rclcpp)
 

@@ -48,9 +48,11 @@ Three units, split so the tests need no ROS:
   message type is carried with no type support loaded. `test_opaque_type`
   runs it on a loopback domain; `fromSer()` from the network is only
   exercised against real ROS endpoints.
-- `dds_bridge_node.cpp`: rclcpp for parameters, log and timers only, on the
-  robot's domain. The messages go through CycloneDDS's C API: one
-  participant per domain, a reader and writer per link per direction.
+- `dds_bridge.{hpp,cpp}` (the `DdsBridge` node): rclcpp for parameters, log
+  and timers only, on the robot's domain. The messages go through
+  CycloneDDS's C API: one participant per domain, a reader and writer per
+  link per direction. `dds_bridge_node.cpp` is `main()` alone: it picks and
+  configures the RMW before `rclcpp::init()`.
 
 Constraints an edit can break:
 
