@@ -27,7 +27,8 @@ One process, two DDS participants:
 | robot side | the robot's own (`ROS_DOMAIN_ID`: 1 on a G23, 0 on an M20) | loopback | the robot's stack |
 | fleet side | `fleet_domain_id` (42) | `interface` | every other robot's bridge, by address (`peers`) |
 
-A link `"<local out> <fleet topic> <local in> <type>"` is carried both ways:
+A link `"<local out> <fleet topic> <local in> <type> [best_effort|reliable]"`
+is carried both ways:
 
 ```
 robot01                            fleet domain                    robot02
@@ -80,10 +81,15 @@ the fleet's to `dds_create_domain()` directly — no generated file, and it
 cannot be started on the stack's own DDS config by mistake. Both domains are unicast
 only, multicast off.
 
-**QoS.** On the fleet's domain best effort, depth 10: a lost message is the
+**QoS.** A link's last word is its delivery on the fleet's domain, depth 10
+either way. `best_effort`, and a link without the word: a lost message is the
 next one's to replace, and the reader is expected to cope (the planner
-forgets a robot it has not heard for 3 s). On the robot's side the
-subscription is best effort (it matches a reliable writer too) and the
+forgets a robot it has not heard for 3 s). `reliable`: a lost message is sent
+again while it is among the sender's last 10, for a message the next one does
+not replace (a request, a reply). **The same on every robot**: a reliable
+reader matches no best effort writer, so a robot whose link is reliable hears
+none whose link is not, and the status line reads "no other robot heard". On the robot's side the
+subscription is always best effort (it matches a reliable writer too) and the
 publisher reliable (it matches a reader of either kind).
 
 **No interface, no exit.** With `interface` empty the bridge carries nothing
@@ -103,7 +109,7 @@ read at startup.
 | `fleet_domain_id` | `42` | The domain the robots share; the same on every robot, and not a robot's own (refused) |
 | `interface` | `""` | The network interface of the fleet's domain (`ip -br addr`; the M20's Wi-Fi is `wlP1p1s0`). Empty = nothing is carried |
 | `peers` | `""` | The other robots' addresses, separated by spaces or commas. Multicast is off: list every other robot on every robot. Use addresses — a name that does not resolve keeps the fleet's domain from opening |
-| `links` | the planners' intents | The whitelist, one entry a line (above). The fleet topic is absolute; local names are relative to the robot's namespace |
+| `links` | the planners' intents | The whitelist, one entry a line (above). The fleet topic is absolute; local names are relative to the robot's namespace; an optional fifth word, `best_effort` (the default) or `reliable`, is the link's delivery between the robots ("QoS") |
 
 A robot's file:
 
@@ -170,6 +176,9 @@ and 6 have not been run at all. In this order:
 - `peers` is a fixed list read at startup: a robot that changes address, or a
   new robot, is an edit on every robot and a restart of each bridge.
 - A link is always carried both ways; there is no out-only or in-only entry.
+- Delivery is all of a link's QoS that can be set: depth 10 and volatile
+  are fixed, so a latched (transient local) topic is carried without its
+  latch. A reliable link has not been run between two robots.
 - An interface that changes address while the bridge runs (a DHCP renewal
   onto another one) is not followed; restart the bridge.
 

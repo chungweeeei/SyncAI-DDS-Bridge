@@ -19,9 +19,14 @@
     # opening at all.
     peers: ""
     # The whitelist, one entry a line:
-    #   "<local out topic> <fleet topic> <local in topic> <type>"
+    #   "<local out topic> <fleet topic> <local in topic> <type> [best_effort|reliable]"
     # The robot's own <local out> is sent to the fleet as <fleet topic>, and
     # what the other robots sent there is published here as <local in>.
+    # The last word is the delivery between the robots, best_effort when left
+    # out: a lost message is the next one's to replace. reliable resends what
+    # is lost (among the last 10), for a message the next one does not
+    # replace. The same on every robot: one whose link is reliable hears none
+    # whose link is not.
     # Local names are relative to the robot's namespace; the fleet topic is
     # absolute, the same on every robot. A <local in> that is any entry's
     # <local out> is refused: it would send back what was heard.
@@ -29,7 +34,7 @@
       # Each robot's state for the others (syncai_robot_state). Comes in on
       # the absolute /robot_state, the other robots' only: this robot's own
       # is <robot_id>/robot_state.
-      - "fleet/robot_state /robot_state /robot_state syncai_common/msg/FleetRobotState"
+      - "fleet/robot_state /robot_state /robot_state syncai_common/msg/FleetRobotState best_effort"
       # Where each robot with a route is going (syncai_global_planner,
       # Octo3D.peer.*).
-      - "peer/intent /fleet/peer_intent peer/heard syncai_common/msg/PeerIntent"
+      - "peer/intent /fleet/peer_intent peer/heard syncai_common/msg/PeerIntent best_effort"
